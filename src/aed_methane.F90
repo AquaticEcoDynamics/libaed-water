@@ -64,7 +64,7 @@ MODULE aed_methane
       INTEGER  :: id_atm_ch4, id_atm_ch4_ebb, id_ch4_ebb_df, id_kCH4
       INTEGER  :: id_ch4_s, id_poc_s, id_ch4s_prod, id_ch4s_oxid, id_ch4s_diff, id_ch4s_ebb, id_ch4_crit
       INTEGER  :: id_poc_swi, id_phy_swi, id_ch4_oxid_target, id_gpp, id_ch4_oxic_prod, id_ch4_pw
-      INTEGER  :: id_ch4_bub_s, id_ztemp, id_poc_resp, id_poc_set, id_phy_set
+      INTEGER  :: id_ch4_bub_s, id_ztemp, id_zoxy, id_poc_resp, id_poc_set, id_phy_set
       
 
       !# Model parameters
@@ -417,6 +417,7 @@ SUBROUTINE aed_define_methane(data, namlst)
             data%id_phy_set = aed_define_sheet_diag_variable('phy_set', 'mmol/m2/day', 'phy settling')
             data%id_ch4_pw = aed_define_sheet_diag_variable('ch4_pw', 'mmol/m3', 'methane porewater concentration')
             data%id_ztemp = aed_define_sheet_diag_variable('ztemp', 'degrees', 'zone temperature')
+            data%id_zoxy = aed_define_sheet_diag_variable('zoxy', 'mmol O2/m3', 'zone bottom-water oxygen')
         ENDIF
       ENDIF
       IF ( data%simoxicCH4 ) THEN
@@ -677,6 +678,7 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
    layer_area = _STATE_VAR_(data%id_area)
    ch4 = _STATE_VAR_(data%id_ch4)
    IF ( diag_level>0 .AND. data%ebb_model==2 ) _DIAG_VAR_S_(data%id_ztemp) = temp
+   IF ( diag_level>0 .AND. data%ebb_model==2 ) _DIAG_VAR_S_(data%id_zoxy) = oxy
 
    IF ( data%use_sed_model_ch4 ) THEN
       Fsed_ch4 = _STATE_VAR_S_(data%id_Fsed_ch4) / secs_per_day

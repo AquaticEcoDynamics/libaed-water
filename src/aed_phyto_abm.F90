@@ -959,7 +959,8 @@ SUBROUTINE aed_define_phyto_abm(data, namlst)
    data%id_dep   = aed_locate_sheet_global('col_depth')
    data%id_I0    = aed_locate_sheet_global('par_sf')
    data%id_yday  = aed_locate_sheet_global('yearday')
-   data%id_timestep = aed_locate_sheet_global('timestep')
+!  data%id_timestep = aed_locate_sheet_global('timestep')  ! leftover: id_timestep no longer
+!                     declared in v3.0.1; dtdays now comes from aed_ptm_dt_days (KK, Oct 2026)
 
 END SUBROUTINE aed_define_phyto_abm
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
