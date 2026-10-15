@@ -246,7 +246,7 @@ SUBROUTINE aed_define_methane(data, namlst)
       data%simCH4ebb = .false.
    ENDIF
 
-   IF ( data%ch4_oxic_prod > 0.0 ) THEN
+   IF ( ch4_oxic_prod > 0.0 ) THEN
       data%simoxicCH4 = .true.
    ELSE
       data%simoxicCH4 = .false.
