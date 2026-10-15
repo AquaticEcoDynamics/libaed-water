@@ -281,7 +281,7 @@ SUBROUTINE aed_define_bubbles(data, namlst)
       ENDDO
 
       DO g=1,NGAS
-         data%id_bubble_fluxes(g) = aed_define_sheet_diag_variable('bub_fluxes_'//TRIM(data%gasname(g)), 'units/m2', 'name ')
+         data%id_bubble_fluxes(g) = aed_define_sheet_diag_variable('bub_fluxes_'//TRIM(data%gasname(g)), 'units/m2', 'name ', surf=.TRUE.)
                              ! same as bubble_fluxes(NGAS) update name later based on gas names
                              ! KK: done bu had to shorten bubble_fluxes_ to bub_fluxes
       ENDDO
