@@ -92,6 +92,7 @@ MODULE aed_core
          procedure :: calculate_column   => aed_calculate_column
          procedure :: calculate_riparian => aed_calculate_riparian
          procedure :: calculate_dry      => aed_calculate_dry
+         procedure :: calculate_domain   => aed_calculate_domain
          procedure :: equilibrate        => aed_equilibrate
          procedure :: light_extinction   => aed_light_extinction
          procedure :: rain_loss          => aed_rain_loss
@@ -138,6 +139,7 @@ MODULE aed_core
       INTEGER           :: particle_link
       INTEGER           :: index
       LOGICAL           :: rezero
+      LOGICAL           :: output   !# .FALSE. = inter-module use only, hosts need not write it
       CLASS(aed_prefix_list_t),POINTER :: req => null()
    END TYPE aed_variable_t
    !#+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -603,6 +605,7 @@ SUBROUTINE extend_allocated_variables(pcount)
    all_vars(a_vars+1:a_vars+count)%zavg = .true.
    all_vars(a_vars+1:a_vars+count)%zavg_req = .false.
    all_vars(a_vars+1:a_vars+count)%const = .false.
+   all_vars(a_vars+1:a_vars+count)%output = .true.
 
    a_vars = a_vars + count
 END SUBROUTINE extend_allocated_variables
@@ -786,7 +789,7 @@ END FUNCTION aed_define_sheet_variable
 
 
 !###############################################################################
-FUNCTION aed_define_diag_variable(name, units, longname, zavg, rezero, bflux) RESULT(ret)
+FUNCTION aed_define_diag_variable(name, units, longname, zavg, rezero, bflux, output) RESULT(ret)
 !-------------------------------------------------------------------------------
 !ARGUMENTS
    CHARACTER(*),INTENT(in) :: name, longname, units
@@ -794,6 +797,8 @@ FUNCTION aed_define_diag_variable(name, units, longname, zavg, rezero, bflux) RE
    LOGICAL,INTENT(in),OPTIONAL :: bflux  !# benthic flux / layer height (see aed_variable_t)
    LOGICAL,INTENT(in),OPTIONAL :: rezero !By default, diagnostics get zeroed each timestep,
    										 !use this flag to not rezero
+   LOGICAL,INTENT(in),OPTIONAL :: output !Default .TRUE.; .FALSE. marks a diagnostic
+   										 !for inter-module use that hosts need not output
 !
 !LOCALS
    INTEGER :: ret
@@ -825,12 +830,13 @@ FUNCTION aed_define_diag_variable(name, units, longname, zavg, rezero, bflux) RE
 
    all_vars(ret)%bflux = .FALSE.
    IF ( PRESENT(bflux) ) all_vars(ret)%bflux = bflux
+   IF ( PRESENT(output) ) all_vars(ret)%output = output
 END FUNCTION aed_define_diag_variable
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 
 !###############################################################################
-FUNCTION aed_define_sheet_diag_variable(name, units, longname, surf, zavg, rezero) RESULT(ret)
+FUNCTION aed_define_sheet_diag_variable(name, units, longname, surf, zavg, rezero, output) RESULT(ret)
 !-------------------------------------------------------------------------------
 !ARGUMENTS
    CHARACTER(*),INTENT(in) :: name, longname, units
@@ -838,6 +844,8 @@ FUNCTION aed_define_sheet_diag_variable(name, units, longname, surf, zavg, rezer
    LOGICAL,INTENT(in),OPTIONAL :: zavg
    LOGICAL,INTENT(in),OPTIONAL :: rezero !By default, diagnostics get zeroed each timestep,
    										 !use this flag to not rezero
+   LOGICAL,INTENT(in),OPTIONAL :: output !Default .TRUE.; .FALSE. marks a diagnostic
+   										 !for inter-module use that hosts need not output
 !
 !LOCALS
    INTEGER :: ret
@@ -874,6 +882,8 @@ FUNCTION aed_define_sheet_diag_variable(name, units, longname, surf, zavg, rezer
    ELSE
       all_vars(ret)%rezero = .TRUE.
    ENDIF
+
+   IF ( PRESENT(output) ) all_vars(ret)%output = output
 END FUNCTION aed_define_sheet_diag_variable
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
@@ -1272,6 +1282,19 @@ SUBROUTINE aed_calculate_dry(data, column, layer_idx)
 !-------------------------------------------------------------------------------
 !print*,"Default aed_calculate_dry ", TRIM(data%aed_model_name)
 END SUBROUTINE aed_calculate_dry
+!+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+!###############################################################################
+SUBROUTINE aed_calculate_domain(data)
+!-------------------------------------------------------------------------------
+! Called once per host step, after every column has been processed. For modules
+! that work on the whole domain at once (e.g. a coupled groundwater model).
+!-------------------------------------------------------------------------------
+   CLASS (aed_model_data_t),INTENT(inout) :: data
+!-------------------------------------------------------------------------------
+!print*,"Default aed_calculate_domain ", TRIM(data%aed_model_name)
+END SUBROUTINE aed_calculate_domain
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
 
