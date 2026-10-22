@@ -82,7 +82,7 @@ MODULE aed_phyto_abm
       INTEGER,DIMENSION(:),ALLOCATABLE :: id_phyc, id_phyn, id_phyp, id_chl, id_mtopt, id_vtopt, &
                  id_mcdiv, id_vcdiv, id_mlnalpha, id_vlnalpha, &
                  id_cov_ta, id_cov_tl, id_cov_al, id_N_birth,  &
-                 id_N_mutate, id_NPPc, id_cells,      &
+                 id_N_mutate, id_NPPc, id_cells, id_N_fix, &
                  id_N_death
       ! id_IPAR stays a single scalar: it is accumulated daily integrated layer PAR
       ! (an environmental forcing), not a per-species phyto response quantity.
@@ -102,8 +102,11 @@ MODULE aed_phyto_abm
       INTEGER,DIMENSION(:),ALLOCATABLE :: id_d_oxy, id_d_nit, id_d_amm, id_d_pon, id_d_frp, id_d_pop, id_d_poc
       INTEGER :: id_d_dc, id_d_dn, id_d_dp
       INTEGER :: id_oxy,id_amm,id_nit,id_frp,id_doc,id_don,id_dop,id_poc,id_pon,id_pop
+      ! carbon source for particle growth (c_uptake_target_variable, e.g. CAR_dic); 0 = none
+      INTEGER :: id_cupt = 0
       INTEGER :: id_lht, id_larea, id_dep, id_tem, id_par, id_I0, id_dens, id_yday, id_depth
       INTEGER :: id_lvol
+      INTEGER :: id_timestep   ! host step length (seconds): declared on master, missing on v3.0.1
 
       ! Phytoplankton parameters
       INTEGER  :: num_phytos
@@ -842,6 +845,7 @@ SUBROUTINE aed_define_phyto_abm(data, namlst)
    ALLOCATE(data%id_cum_death_prob(data%num_phytos))
    ALLOCATE(data%id_cum_cells_decayed(data%num_phytos))
    ALLOCATE(data%id_NPPc(data%num_phytos))
+   ALLOCATE(data%id_N_fix(data%num_phytos))
    ALLOCATE(data%id_cells(data%num_phytos))
    ALLOCATE(data%id_d_nit(data%num_phytos))
    ALLOCATE(data%id_d_amm(data%num_phytos))
@@ -922,6 +926,7 @@ SUBROUTINE aed_define_phyto_abm(data, namlst)
       ! Additional diagnostics from PIBM Geider_Lag.F90
       ! Includes diagnostic outputs for fluxes to and from layers
       data%id_NPPc(grp_i) = aed_define_diag_variable(TRIM(data%phytos(grp_i)%p_name)//'_NPPc', '(mg C m-3 d-1)', 'C-based phytoplankton production')
+      data%id_N_fix(grp_i) = aed_define_diag_variable(TRIM(data%phytos(grp_i)%p_name)//'_N_fix', 'mmol N/m3/day', 'N fixed from N2 by particles in a layer (0 unless simNFixation)')
       data%id_cells(grp_i) = aed_define_diag_variable(TRIM(data%phytos(grp_i)%p_name)//'_id_cells', 'number', 'cells/m3')
       data%id_d_nit(grp_i) = aed_define_diag_variable(TRIM(data%phytos(grp_i)%p_name)//'_id_d_nit', 'mmol N/m3/day', 'daily flux of NO3 due to particles in a layer')
       data%id_d_amm(grp_i) = aed_define_diag_variable(TRIM(data%phytos(grp_i)%p_name)//'_id_d_amm', 'mmol N/m3/day', 'daily flux of NH4 due to particles in a layer')
@@ -946,6 +951,15 @@ SUBROUTINE aed_define_phyto_abm(data, namlst)
    data%id_poc = aed_locate_variable('OGM_poc')
    data%id_pon = aed_locate_variable('OGM_pon')
    data%id_pop = aed_locate_variable('OGM_pop')
+   !# Carbon fixed by the particles is taken from (and respired carbon returned to)
+   !# c_uptake_target_variable, as in aed_phytoplankton. It used to be read and
+   !# ignored, so particle carbon came from nothing (harness known issue K21).
+   IF (c_uptake_target_variable .NE. '') THEN
+      data%id_cupt = aed_locate_variable(c_uptake_target_variable)
+   ELSE
+      print *,'    WARNING: aed_phyto_abm: c_uptake_target_variable not set - particle carbon'
+      print *,'             is fixed from nothing (set it to e.g. ''CAR_dic'' to take it from DIC)'
+   ENDIF
 
    ! Environment variables
    data%id_depth = aed_locate_global('depth')
@@ -2103,8 +2117,9 @@ SUBROUTINE aed_particle_bgc_phyto_abm( data,column,layer_idx,ppid,p )
       !# same factor as the nitrogen that limits them, keeping C:N:Chl coherent.
       !#
       !# An N-fixer's dN is NOT backed by dNO3+dNH4 - GMK98_Ind_TempSizeLight sets
-      !# both to exactly 0 for a fixer (fixation doesn't draw on the DIN pool), so
-      !# the dNO3+dNH4)/dN ratio below would evaluate to 0/positive = 0 and silently
+      !# dNO3 = 0 and dNH4 = -(N respired) <= 0 for a fixer (fixation doesn't draw on
+      !# the DIN pool; respired N returns to it as ammonium), so
+      !# the (dNO3+dNH4)/dN ratio below would evaluate to <= 0 and silently
       !# zero out that particle's carbon AND chlorophyll gain on every productive
       !# step, while leaving losses untouched (they don't hit the `> 0d0` guards).
       !# That is a DIN-rationing mechanism misapplied to nitrogen that was never
@@ -2372,10 +2387,14 @@ SUBROUTINE aed_particle_bgc_phyto_abm( data,column,layer_idx,ppid,p )
   _FLUX_VAR_(data%id_pop) = _FLUX_VAR_(data%id_pop)  + SUM(Pmort_P) + (pp_DZP - pp_PD) ! mmol/m3/s CHECK pp_DZP and pp_PD are zooplankton variables
   _FLUX_VAR_(data%id_poc) = _FLUX_VAR_(data%id_poc)  + SUM(Pmort_C)  ! mmol/m3/s CHECK would need to add equivalent zoop variables here if added zoops in
   _FLUX_VAR_(data%id_oxy) = _FLUX_VAR_(data%id_oxy) + SUM(oxy_flux)  ! mmol/m3/s CHECK would need to add equivalent zoop variables here if added zoops in
+  !# oxy_flux is the particles' net carbon change (sum dC x num): the same amount leaves the carbon source
+  IF (data%id_cupt > 0) _FLUX_VAR_(data%id_cupt) = _FLUX_VAR_(data%id_cupt) - SUM(oxy_flux)  ! mmol C/m3/s
 
   DO ng=1,data%num_phytos
      _DIAG_VAR_(data%id_d_nit(ng)) = (pp_ND + RES_NO3 - uptake_NO3(ng))  * secs_per_day    ! mmol/m3/day
      _DIAG_VAR_(data%id_d_amm(ng)) = (pp_ND + RES_NH4 - uptake_NH4(ng))  * secs_per_day    ! mmol/m3/day
+     !# cell N gained that was not taken from NO3 + NH4: fixation (0 for non-fixers, whose dN is reconciled to dNO3 + dNH4)
+     _DIAG_VAR_(data%id_N_fix(ng)) = (uptake(ng) - uptake_NO3(ng) - uptake_NH4(ng)) * secs_per_day ! mmol/m3/day
      _DIAG_VAR_(data%id_d_frp(ng)) = (pp_PD + RES_P - uptake_P(ng))  * secs_per_day    ! mmol/m3/day
      _DIAG_VAR_(data%id_d_pon(ng)) = Pmort(ng) + (pp_DZ - pp_ND) * secs_per_day ! mmol/m3/day
      _DIAG_VAR_(data%id_d_pop(ng)) = Pmort_P(ng) + (pp_DZP - pp_PD) * secs_per_day ! mmol/m3/day
@@ -2606,6 +2625,7 @@ SUBROUTINE aed_calculate_column_phyto_abm(data,column,layer_map)
          _DIAG_VAR_(data%id_cum_death_prob(ng))     = zero_
          _DIAG_VAR_(data%id_cum_cells_decayed(ng))  = zero_
          _DIAG_VAR_(data%id_NPPc(ng))               = zero_
+         _DIAG_VAR_(data%id_N_fix(ng))              = zero_
          _DIAG_VAR_(data%id_cells(ng))              = zero_
          _DIAG_VAR_(data%id_d_nit(ng))              = zero_
          _DIAG_VAR_(data%id_d_amm(ng))              = zero_

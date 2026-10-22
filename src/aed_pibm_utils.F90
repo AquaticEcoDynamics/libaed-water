@@ -676,7 +676,11 @@ dN = N * (VCN/QN - RNT)
 
 !ML add phyto_pN function call here
 if (simNFixation /= 0) then
-  dNH4 = 0.0
+  !N fixer: the gain N*VCN/QN is fixed from N2 and takes nothing from the water,
+  !but the N respired, N*RNT, is returned to the water as ammonium (negative
+  !uptake). Without it a fixer whose respiration exceeds fixation (at night)
+  !loses N that goes nowhere, destroying N (harness known issue K25).
+  dNH4 = -N * RNT
   dNO3 = 0.0
 else
   pN_ = phyto_pN(NH4, NO3, KN)
@@ -703,8 +707,31 @@ module mGf90
 implicit none
 
 private
-public srand_mtGaus
+public srand_mtGaus, gasdev_get_state, gasdev_set_state
+
+!Polar Box-Muller makes Gaussian variates in pairs; gasdev returns one and keeps
+!the other for the next call. Kept at module level so a model restart can save
+!and restore it along with the intrinsic RNG state (gasdev_get/set_state).
+real, save    :: GSET = 0
+integer, save :: ISET = 0
+
 contains
+
+subroutine gasdev_get_state(iset_out, gset_out)
+implicit none
+integer,          intent(out) :: iset_out
+double precision, intent(out) :: gset_out
+iset_out = ISET
+gset_out = dble(GSET)
+end subroutine gasdev_get_state
+
+subroutine gasdev_set_state(iset_in, gset_in)
+implicit none
+integer,          intent(in) :: iset_in
+double precision, intent(in) :: gset_in
+ISET = iset_in
+GSET = real(gset_in, kind(GSET))
+end subroutine gasdev_set_state
 
 real function srand_mtGaus(N, mean, cvm) result(y)
 implicit none
@@ -738,8 +765,6 @@ real function gasdev() result(gval)
 !This function generates an array of independent Gaussian variates
 implicit none
 real :: FAC, R, V1, V2, X
-real, save :: GSET
-integer, save :: ISET = 0
 
 IF (ISET.EQ.0) THEN
    R = 99
