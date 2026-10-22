@@ -70,6 +70,7 @@ MODULE aed_methane_bubbles
    TYPE,extends(aed_model_data_t) :: aed_bubbles_data_t
       !# Variable identifiers
       INTEGER :: id_pres, id_temp, id_airpres, id_dens, id_dz, id_depth, id_depth_c, id_area
+      INTEGER :: id_mb_err
       INTEGER :: id_oxy, id_ch4, id_pco2, id_n2, id_ph
       INTEGER :: id_Fsed_oxy, id_Fsed_dic, id_Ebb_flux_ch4
       INTEGER :: NGAS
@@ -285,6 +286,8 @@ SUBROUTINE aed_define_bubbles(data, namlst)
                              ! same as bubble_fluxes(NGAS) update name later based on gas names
                              ! KK: done bu had to shorten bubble_fluxes_ to bub_fluxes
       ENDDO
+      data%id_mb_err = aed_define_sheet_diag_variable('bub_mb_err', 'mmol/m2/d', &
+                          'CH4 bubble release - dissolved - escape', surf=.TRUE.)
    ENDIF
 
 
@@ -425,6 +428,8 @@ SUBROUTINE aed_calculate_column_bubbles(data,column,layer_map)
       AED_REAL :: dr_tmp1, dr_tmp2, pr_tmp
       AED_REAL :: reynold(NGAS), k_ndm(NGAS), peclet(NGAS), nusselt(NGAS)
       AED_REAL :: exlayer
+      AED_REAL :: srcA, vlay(size(layer_map))   ! source bed area, layer volumes
+      AED_REAL :: rel_tot                       ! total release, mol/m2/s of lake surface
   !-----------------------------------------------------------------------------------
       gas_state_var = 0.
 
@@ -532,6 +537,17 @@ SUBROUTINE aed_calculate_column_bubbles(data,column,layer_map)
 
    topAz = da_sum
 
+   ! layer volume: mean of bottom and top plan area x thickness
+   do locIndx = bot, top, 1
+      layer_idx = locIndx
+      if (locIndx == bot) then
+         vlay(locIndx) = 0.5 * m_Az(locIndx) * _STATE_VAR_(data%id_dz)
+      else
+         vlay(locIndx) = 0.5 * (m_Az(locIndx-1) + m_Az(locIndx)) * _STATE_VAR_(data%id_dz)
+      end if
+      vlay(locIndx) = MAX(vlay(locIndx), inft)
+   end do
+
    !print*, "topAz", topAz
 
 !print*, "This replicates bubble dynamics"
@@ -539,6 +555,7 @@ SUBROUTINE aed_calculate_column_bubbles(data,column,layer_map)
 
    m_gasExchange(:, :) = 0.0
    m_topbflux = 0.0
+   rel_tot = 0.0
    da_sum = 0.0
    sumAz = 0.0
    !print*, "here2"
@@ -546,12 +563,13 @@ SUBROUTINE aed_calculate_column_bubbles(data,column,layer_map)
       layer_idx = icol
       !print*, "layer_idx", layer_idx
       sumAz = _STATE_VAR_(data%id_area)
+      srcA  = sumAz                                ! bed ring releasing bubbles
+      rel_tot = rel_tot + m_btmbflux(4, icol)*srcA/topAz
       m_dZw = _STATE_VAR_(data%id_dz)
       if (m_btmbflux(4, icol) < 1.d-12) then
-          m_gasExchange(4,icol) = m_gasExchange(4,icol) + m_btmbflux(4, icol)*sumAz/m_Az(icol)/m_dZw
+          m_gasExchange(4,icol) = m_gasExchange(4,icol) + m_btmbflux(4, icol)*srcA/vlay(icol)
           cycle
       end if
-      m_topbflux = m_topbflux + m_btmbflux(4, icol)*sumAz/topAz
       Cbg(:,:,:) = 0.0
       if (icol > 1) then
          Cbg(:,:,icol-1) = Vbg0(:,:,icol)
@@ -659,24 +677,15 @@ SUBROUTINE aed_calculate_column_bubbles(data,column,layer_map)
             if (exlayer < 0.0) then
                !print*, "exlayer", exlayer
             end if
-            if (ii==icol) then
-               sumAz = _STATE_VAR_(data%id_area)
-               !print*, "PathA"
-               !print*, "sumAz", sumAz
-               m_gasExchange(4,ii) = m_gasExchange(4,ii) + exlayer/m_dZw
-            else
-               m_gasExchange(4,ii) = m_gasExchange(4,ii) + exlayer*sumAz/ &
-                  m_Az(ii)/m_dZw
-                  !print*, "sumAz", sumAz
-                  !print*, "m_Az", m_Az(ii)
-                  !print*, "m_dZw", m_dZw
-                  !print*, "PathB", sumAz/m_Az(ii)/m_dZw
-                  !print*, "sumAzB", sumAz
-            end if
-            !print*, "gasex", m_gasExchange(4,ii)
+            ! source-ring flux into the layer's volume (source layer included)
+            m_gasExchange(4,ii) = m_gasExchange(4,ii) + exlayer*srcA/vlay(ii)
             IF (diag_level>0) _DIAG_VAR_(data%id_Cbg(4,rIndx)) = Cbg(4,rIndx,ii)
          end do
-         !print*, "gas_exchangemid", m_gasExchange(4,ii)
+      end do
+
+      ! escape: bubble gas leaving the top layer, per m2 of lake surface
+      do rIndx = 1, NRLAYER+1, 1
+         m_topbflux = m_topbflux + Cbg(4,rIndx,top)*Vab(rIndx,icol)*srcA/topAz
       end do
 
 
@@ -685,18 +694,18 @@ SUBROUTINE aed_calculate_column_bubbles(data,column,layer_map)
    ! update bubble flux
    do locIndx = bot, top, 1
       layer_idx = locIndx
-      m_dZw = _STATE_VAR_(data%id_dz)
-      m_topbflux = m_topbflux - m_gasExchange(4,locIndx)*m_dZw* &
-         m_Az(locIndx)/topAz
       _DIAG_VAR_(data%id_gas_ex(4)) = m_gasExchange(4,locIndx) * 1000 * secs_per_day
    end do
+
+   ! mass check: release - dissolved - escape (should be ~0)
+   IF (diag_level>0) _DIAG_VAR_S_(data%id_mb_err) = (rel_tot - m_topbflux - &
+         SUM(m_gasExchange(4,bot:top)*vlay(bot:top))/topAz) * 1000 * secs_per_day
 
    if (_STATE_VAR_S_(data%id_ice_b) + _STATE_VAR_S_(data%id_ice_w) > 1.0e-4) then
       ! Redirect blocked bubble flux to top water layer as dissolved CH4
       layer_idx = top
-      m_dZw = _STATE_VAR_(data%id_dz)
       _DIAG_VAR_(data%id_gas_ex(4)) = _DIAG_VAR_(data%id_gas_ex(4)) + &
-                                       m_topbflux * 1000 * secs_per_day / m_dZw
+                                       m_topbflux * topAz / vlay(top) * 1000 * secs_per_day
       m_topbflux = 0.0_r8
    end if
 
