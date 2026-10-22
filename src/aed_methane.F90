@@ -64,6 +64,7 @@ MODULE aed_methane
       INTEGER  :: id_atm_ch4, id_atm_ch4_ebb, id_ch4_ebb_df, id_kCH4
       INTEGER  :: id_ch4_s, id_poc_s, id_ch4s_prod, id_ch4s_oxid, id_ch4s_diff, id_ch4s_ebb, id_ch4_crit
       INTEGER  :: id_poc_swi, id_phy_swi, id_ch4_oxid_target, id_gpp, id_ch4_oxic_prod, id_ch4_pw
+      INTEGER  :: id_tstep
       INTEGER  :: id_ch4_bub_s, id_ztemp, id_zoxy, id_poc_resp, id_poc_set, id_phy_set
       
 
@@ -341,6 +342,7 @@ SUBROUTINE aed_define_methane(data, namlst)
 
    IF (data%simCH4ebb) THEN
       IF (data%ebb_model == 2) THEN
+         data%id_tstep = aed_locate_sheet_global('timestep')   ! exact ebullition over dt
          data%use_poc_swi = poc_settling_variable .NE. ''
          IF (data%use_poc_swi) THEN
             data%id_poc_swi = aed_locate_variable(poc_settling_variable) 
@@ -410,7 +412,7 @@ SUBROUTINE aed_define_methane(data, namlst)
             data%id_ch4s_oxid = aed_define_sheet_diag_variable('ch4s_oxid', 'mmol C/m2/day', 'sediment ch4 oxidation')
             data%id_ch4s_diff = aed_define_sheet_diag_variable('ch4s_diff', 'mmol C/m2/day', 'sediment ch4 diffusion')
             data%id_ch4s_ebb = aed_define_sheet_diag_variable('ch4s_ebb', 'mmol C/m2/day', 'sediment ch4 ebullition')
-            data%id_ch4_crit = aed_define_sheet_diag_variable('ch4_crit', 'mmol/m2/day', &
+            data%id_ch4_crit = aed_define_sheet_diag_variable('ch4_crit', 'mmol/m3', &
                                                   'critical sediment ch4 concentration for ebullition')
             data%id_poc_resp = aed_define_sheet_diag_variable('poc_resp', 'mmol/m2/day' , 'poc resperation in the sediment')
             data%id_poc_set = aed_define_sheet_diag_variable('poc_set', 'mmol/m2/day', 'poc settling')
@@ -772,7 +774,10 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
 
          !original ebullition formulation bubbles get released immadiately when poreater CH4 exceeds critical conc.
          !k_HL = log(2.0) / 1800 ! ebullition half life per second !k_HL = 0.000001
-         ch4_ebb = MAX(0.0, data%k_ebb * (ch4_pw - 1000*ch4_cr) * data%sed_z) ! mmol/m2/s?
+         ! excess in porewater (incl. Phi), released exactly over dt (no overshoot)
+         excess  = MAX(0.0, (ch4_pw - 1000*ch4_cr) * data%Phi * data%sed_z)   ! mmol/m2
+         ch4_ebb = excess * (1.0 - EXP(-data%k_ebb*_STATE_VAR_S_(data%id_tstep))) &
+                          / MAX(_STATE_VAR_S_(data%id_tstep), 1.0)              ! mmol/m2/s
          IF (diag_level>0) _DIAG_VAR_S_(data%id_ch4s_ebb) = ch4_ebb * secs_per_day
          _FLUX_VAR_B_(data%id_ch4_s) = _FLUX_VAR_B_(data%id_ch4_s) - (ch4_ebb)
 
@@ -796,7 +801,8 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
          ch4_diff_gross = max(0.0, (data%ch4_s_diff_coef/data%z_dbl)*(ch4_eff - ch4)) 
          f_ox = oxy_sed/(oxy_sed+data%Kch4ox_diff)  ! use sediment oxygen, not bottom water oxygen
          ch4_ox_sed = ch4_diff_gross * f_ox      ! amount oxidized (kinetic potential)
-
+         IF (diag_level>0) _DIAG_VAR_S_(data%id_ch4s_oxid) = ch4_ox_sed * secs_per_day
+         
          ! Option 3: Physical cap on oxidation based on CH4 available in the oxic cap
          ! If z_ox <= 0, this block is skipped (old formulation preserved)
          !IF (data%z_ox > 0.0) THEN
