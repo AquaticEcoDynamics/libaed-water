@@ -125,6 +125,7 @@ SUBROUTINE aed_define_methane(data, namlst)
 !
 !LOCALS
    INTEGER           :: status
+   TYPE(aed_variable_t),POINTER :: tvar
 
 !  %% NAMELIST   %%  /aed_methane/
 !  %% Last Checked 26/07/2024
@@ -345,21 +346,37 @@ SUBROUTINE aed_define_methane(data, namlst)
          data%id_tstep = aed_locate_sheet_global('timestep')   ! exact ebullition over dt
          data%use_poc_swi = poc_settling_variable .NE. ''
          IF (data%use_poc_swi) THEN
-            data%id_poc_swi = aed_locate_variable(poc_settling_variable) 
+            data%id_poc_swi = aed_locate_variable(poc_settling_variable)
+            !# the link is added to the sediment as deposition per m2 of bed: refuse a
+            !# per-m3 settling rate (e.g. OGM_poc_set), which gave 1/dz too much
+            IF ( aed_get_var(data%id_poc_swi, tvar) ) THEN
+               IF ( INDEX(tvar%units, 'm2') == 0 ) THEN
+                  print *,'ERROR: aed_methane: poc_settling_variable = ', TRIM(poc_settling_variable)
+                  print *,'       has units ', TRIM(tvar%units), '; it must be a deposition per m2 of bed'
+                  print *,'       (e.g. OGM_poc_dep, mmol C/m2/d)'
+                  ERROR STOP 1
+               ENDIF
+            ENDIF
          ELSE
             data%use_poc_swi = .FALSE.
          ENDIF
          data%use_phy_swi = phy_settling_variable .NE. ''
          IF (data%use_phy_swi) THEN
             data%id_phy_swi = aed_locate_sheet_variable(phy_settling_variable)
+            IF ( aed_get_var(data%id_phy_swi, tvar) ) THEN
+               IF ( INDEX(tvar%units, 'm2') == 0 ) THEN
+                  print *,'ERROR: aed_methane: phy_settling_variable = ', TRIM(phy_settling_variable)
+                  print *,'       has units ', TRIM(tvar%units), '; it must be a deposition per m2 of bed'
+                  print *,'       (e.g. PHY_phy_swi_c, mmol C/m2/d)'
+                  ERROR STOP 1
+               ENDIF
+            ENDIF
          ELSE
             data%use_phy_swi = .FALSE.
          ENDIF
       ENDIF
    ENDIF
    
-   !IF (data%ebb_model == 2) data%id_poc_swi = aed_locate_variable("OGM_poc_set") !aed_locate_sheet_variable("OGM_poc_swi")
-   !IF (data%ebb_model == 2) data%id_phy_swi = aed_locate_sheet_variable("PHY_phy_swi_c")
 
    data%id_ch4_oxid_target = aed_locate_variable(ch4_oxid_target_variable)
 
