@@ -83,6 +83,8 @@ MODULE aed_phytoplankton
       INTEGER :: id_Cexctarget,id_Cmorttarget,id_Cupttarget
       INTEGER :: id_Siexctarget,id_Simorttarget,id_Siupttarget
       INTEGER :: id_DOupttarget, id_l_resus, id_Psed_phy
+      INTEGER :: id_dep_c, id_dep_n, id_dep_p   ! deposition onto the bed per m2 (vvel x conc)
+      INTEGER :: id_par_bed                     ! PAR at the bottom of each layer (on its bed strip), for MPB
       INTEGER :: id_par, id_I_0, id_extc, id_sedzone
       INTEGER :: id_tem, id_sal, id_dz, id_dens, id_tstep
       INTEGER :: id_GPP, id_NCP, id_PPR, id_NPR, id_dPAR
@@ -606,6 +608,8 @@ SUBROUTINE aed_define_phytoplankton(data, namlst)
    data%id_GPP = 0 ; data%id_NCP = 0 ; data%id_dPAR = 0
    data%id_NUP1 = 0 ; data%id_NUP2 = 0 ; data%id_NUP4 = 0
    data%id_PUP = 0 ; data%id_CUP = 0 ; data%id_Psed_phy = 0
+   data%id_dep_c = 0 ; data%id_dep_n = 0 ; data%id_dep_p = 0
+   data%id_par_bed = 0
    data%id_d_mpb = 0 ; data%id_d_bpp = 0 ; data%id_d_bcp = 0
    data%id_xnc_avg = 0 ; data%id_xpc_avg = 0 ; data%id_d_res = 0
    data%id_swi_c = 0 ; data%id_swi_n = 0 ; data%id_swi_p = 0
@@ -764,11 +768,19 @@ SUBROUTINE aed_define_phytoplankton(data, namlst)
 
       IF ( diag_level >= 10 ) data%id_dPAR = aed_define_diag_variable('par'  ,'W/m2'   ,'photosynthetically active radiation')
    ENDIF
+
+   !-- Deposition onto the bed per m2 of bed (settling velocity x concentration,
+   !   summed over groups; negative = downward). Always defined: the sediment
+   !   terms use it, whatever the diag_level.
+   data%id_dep_c = aed_define_diag_variable('dep_c','mmol C/m2/d','phytoplankton deposition per m2 of bed')
+   data%id_dep_n = aed_define_diag_variable('dep_n','mmol N/m2/d','phytoplankton deposition per m2 of bed')
+   data%id_dep_p = aed_define_diag_variable('dep_p','mmol P/m2/d','phytoplankton deposition per m2 of bed')
   !IF ( diag_level >= 10 ) data%id_PPR  = aed_define_diag_variable('ppr'  ,'-'      ,'phytoplankton p/r ratio (gross)')
   !IF ( diag_level >= 10 ) data%id_NPR  = aed_define_diag_variable('npr'  ,'-'      ,'phytoplankton p/r ratio (net)')
 
    !-- Register benthic phytoplankton / mpb diagnostic variables
    IF(do_mpb>0) THEN
+     data%id_par_bed = aed_define_diag_variable('mpb_par','W/m2','PAR at the bottom of the layer (light on the bed)')
      IF ( do_mpb == 2 .OR. diag_level >= 2 ) THEN
             data%id_d_MPB = aed_define_sheet_diag_variable('mpb_ben','mmol C/m2'  ,'microphytobenthos density')
        ENDIF
@@ -855,6 +867,10 @@ SUBROUTINE aed_calculate_phytoplankton(data,column,layer_idx)
    salinity = _STATE_VAR_(data%id_sal)  ! local salinity
    par = _STATE_VAR_(data%id_par)       ! local photosynth. active radiation
    Io = _STATE_VAR_S_(data%id_I_0)      ! surface short wave radiation
+
+   !-- light on this layer's bed strip, for MPB (zone mode averages it over the bed)
+   IF (data%id_par_bed > 0) &
+      _DIAG_VAR_(data%id_par_bed) = par * EXP( -_STATE_VAR_(data%id_extc) * _STATE_VAR_(data%id_dz) )
 
    ! Retrieve current (local) state variable values.
    pup = 0.
@@ -1401,15 +1417,13 @@ SUBROUTINE aed_calculate_benthic_phytoplankton(data,column,layer_idx)
    !-- Compute the mean fluxes of C, N and P hitting the benthos/sediment
    Psed_phy_c = zero_ ; Psed_phy_n = zero_ ; Psed_phy_p = zero_
 
-   ! Cumulate the community sedimentation flux (mmmol/m2/d) for later use
-   dz   = _STATE_VAR_(data%id_dz)          ! cell depth
-   IF ( diag_level >= 10 .OR. data%do_mpb > 0 ) THEN
-      DO phy_i=1,data%num_phytos
-         Psed_phy_c = Psed_phy_c + _DIAG_VAR_(data%id_PhySEDc(phy_i)) * dz
-         Psed_phy_n = Psed_phy_n + _DIAG_VAR_(data%id_PhySEDn(phy_i)) * dz
-         Psed_phy_p = Psed_phy_p + _DIAG_VAR_(data%id_PhySEDp(phy_i)) * dz
-      ENDDO
-   ENDIF
+   ! Community deposition onto the bed (mmol/m2/d, negative = downward), from the
+   ! per-m2 outputs of the settling routine. Not _set x dz: in zone mode dz is the
+   ! zone thickness, and a zone mean per m3 cannot be turned into per m2 of bed.
+   dz   = _STATE_VAR_(data%id_dz)          ! layer (modes 0/1) or zone (zone mode) thickness
+   Psed_phy_c = _DIAG_VAR_(data%id_dep_c)
+   Psed_phy_n = _DIAG_VAR_(data%id_dep_n)
+   Psed_phy_p = _DIAG_VAR_(data%id_dep_p)
 
 
    !---------------------------------------------------------------------------+
@@ -1456,7 +1470,8 @@ SUBROUTINE aed_calculate_benthic_phytoplankton(data,column,layer_idx)
      ! Compute photosynthesis and respiration, in active zones
      IF ( data%n_zones > 0 ) THEN
        IF( in_zone_set(matz,data%active_zones) ) THEN
-         fI = photosynthesis_irradiance(10,data%I_Kmpb,data%I_Kmpb,par,extc,Io,dz)
+         ! light on the bed: per-layer bottom PAR (zone mean over the bed in zone mode)
+         fI = photosynthesis_irradiance(10,data%I_Kmpb,data%I_Kmpb,_DIAG_VAR_(data%id_par_bed),extc,Io,zero_)
          mpb_prod = data%R_mpbg*fI*(data%theta_mpb_growth**(temp-20.))*(1.-(MIN(mpb,data%mpb_max)/data%mpb_max))
          mpb_resp = (data%R_mpbr*(data%theta_mpb_resp**(temp-20.)))
          mpb_burial = data%R_mpbb*mpb
@@ -1512,7 +1527,7 @@ SUBROUTINE aed_calculate_benthic_phytoplankton(data,column,layer_idx)
                            _FLUX_VAR_(data%id_Pupttarget(1)) - mpb_flux * ratio
         ! log this uptake into the bulk community P uptake diagnostic (mmol P/m3/d)
       IF (data%id_PUP > 0) &
-           _DIAG_VAR_(data%id_PUP) = _DIAG_VAR_(data%id_PUP) - mpb_flux * ratio * secs_per_day
+           _DIAG_VAR_(data%id_PUP) = _DIAG_VAR_(data%id_PUP) - (mpb_flux/dz) * ratio * secs_per_day
      ENDIF
 
      ! Now compute resuspension of mpb and distribute into the phytoplankton groups
@@ -1599,7 +1614,7 @@ SUBROUTINE aed_mobility_phytoplankton(data,column,layer_idx,mobility)
 !
 !LOCALS
    AED_REAL :: temp, par, rho_p, Io, dz
-   AED_REAL :: vvel
+   AED_REAL :: vvel, vdep
    AED_REAL :: pw, pw20, mu, mu20
    AED_REAL :: IN, IC, Q, Qmax
    INTEGER  :: phy_i
@@ -1610,6 +1625,9 @@ SUBROUTINE aed_mobility_phytoplankton(data,column,layer_idx,mobility)
    do_sediment_diag = (diag_level >= 10 .OR. data%do_mpb > 0)
 
    IF (data%id_Psed_phy > 0) _DIAG_VAR_(data%id_Psed_phy) = zero_
+   _DIAG_VAR_(data%id_dep_c) = zero_
+   _DIAG_VAR_(data%id_dep_n) = zero_
+   _DIAG_VAR_(data%id_dep_p) = zero_
 
    dz = _STATE_VAR_(data%id_dz)
 
@@ -1683,6 +1701,22 @@ SUBROUTINE aed_mobility_phytoplankton(data,column,layer_idx,mobility)
       ! set global mobility array for phytoplankton group
       mobility(data%id_p(phy_i)) = vvel
       IF ( data%id_rho(phy_i)>0 ) mobility(data%id_rho(phy_i)) = vvel
+
+      !-- deposition per m2 of bed (mmol/m2/d, negative = downward): sinking only
+      vdep = MIN(vvel, zero_) * secs_per_day
+      _DIAG_VAR_(data%id_dep_c) = _DIAG_VAR_(data%id_dep_c) + vdep * _STATE_VAR_(data%id_p(phy_i))
+      IF (data%phytos(phy_i)%simINDynamics>0) THEN
+         _DIAG_VAR_(data%id_dep_n) = _DIAG_VAR_(data%id_dep_n) + vdep * _STATE_VAR_(data%id_in(phy_i))
+      ELSE
+         _DIAG_VAR_(data%id_dep_n) = _DIAG_VAR_(data%id_dep_n) + &
+                                     vdep * _STATE_VAR_(data%id_p(phy_i)) * data%phytos(phy_i)%X_ncon
+      ENDIF
+      IF (data%phytos(phy_i)%simIPDynamics>0) THEN
+         _DIAG_VAR_(data%id_dep_p) = _DIAG_VAR_(data%id_dep_p) + vdep * _STATE_VAR_(data%id_ip(phy_i))
+      ELSE
+         _DIAG_VAR_(data%id_dep_p) = _DIAG_VAR_(data%id_dep_p) + &
+                                     vdep * _STATE_VAR_(data%id_p(phy_i)) * data%phytos(phy_i)%X_pcon
+      ENDIF
         IF ( diag_level >= 10 ) THEN
          IF ( data%id_vvel(phy_i)>0) &
              _DIAG_VAR_(data%id_vvel(phy_i)) = vvel * secs_per_day  ! m/day
