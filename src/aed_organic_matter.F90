@@ -85,6 +85,7 @@ MODULE aed_organic_matter
       INTEGER  :: id_frp,  id_fe,   id_ch4, id_so4
       INTEGER  :: id_temp, id_salt, id_vis, id_uva, id_uvb, id_extc, id_rho, id_dz
       INTEGER  :: id_Psed_poc, id_Psed_pon, id_Psed_pop, id_Psed_cpom ! sedimentation rates
+      INTEGER  :: id_dep_poc, id_dep_pon, id_dep_pop, id_dep_cpom     ! deposition onto the bed per m2 (vvel x conc)
       INTEGER  :: id_Fsed_pon, id_Fsed_don ! sed. rate organic nitrogen
       INTEGER  :: id_Fsed_pop, id_Fsed_dop ! sed. rate organic phosphorus
       INTEGER  :: id_Fsed_poc, id_Fsed_doc ! sed. rate organic carbon
@@ -590,6 +591,7 @@ SUBROUTINE aed_define_organic_matter(data, namlst)
 
    !-- sedimentation link variables
    data%id_Psed_poc = -1 ; data%id_Psed_pon = -1 ; data%id_Psed_pop = -1
+   data%id_dep_poc = 0 ; data%id_dep_pon = 0 ; data%id_dep_pop = 0 ; data%id_dep_cpom = 0
 
    data%use_Psed_link_poc = Psed_poc_variable .NE. ''
    IF (data%use_Psed_link_poc) THEN
@@ -611,6 +613,14 @@ SUBROUTINE aed_define_organic_matter(data, namlst)
    ELSE
      data%id_Psed_pop = aed_define_diag_variable('pop_set','mmol C/m3/d',  'POP sedimentation')
    ENDIF
+
+   !-- Deposition onto the bed per m2 of bed (settling velocity x concentration,
+   !   negative = downward). Always defined: the sediment terms use it.
+   data%id_dep_poc = aed_define_diag_variable('poc_dep','mmol C/m2/d','POC deposition per m2 of bed')
+   data%id_dep_pon = aed_define_diag_variable('pon_dep','mmol N/m2/d','PON deposition per m2 of bed')
+   data%id_dep_pop = aed_define_diag_variable('pop_dep','mmol P/m2/d','POP deposition per m2 of bed')
+   IF (simRPools) &
+     data%id_dep_cpom = aed_define_diag_variable('cpom_dep','mmol C/m2/d','CPOM deposition per m2 of bed')
 
 
    !-- resuspension link variable
@@ -1099,7 +1109,7 @@ SUBROUTINE aed_calculate_benthic_organic_matter(data,column,layer_idx)
 !
 !LOCALS
    ! Environment
-   AED_REAL :: temp, oxy, dz
+   AED_REAL :: temp, oxy
 
    ! State
    AED_REAL :: poc, pon, pop
@@ -1121,7 +1131,6 @@ SUBROUTINE aed_calculate_benthic_organic_matter(data,column,layer_idx)
    Fsed_doc = 0.0 ; Fsed_poc = 0.0 ; Fsed_dop = 0.0 ; Fsed_pop = 0.0 ; Fsed_don = 0.0 ; Fsed_pon = 0.0
 
    ! Retrieve current environmental conditions for the bottom pelagic layer.
-   dz   = _STATE_VAR_(data%id_dz)
    temp = _STATE_VAR_(data%id_temp)    ! local temperature
    oxy  = 300. ; IF (data%use_oxy) oxy = _STATE_VAR_(data%id_oxy)
 
@@ -1217,20 +1226,20 @@ SUBROUTINE aed_calculate_benthic_organic_matter(data,column,layer_idx)
      !-- linked variable requires populating
      Psed_poc = data%w_pom * max(zero_,poc)
    ELSE
-     Psed_poc = _DIAG_VAR_(data%id_Psed_poc) * (dz / secs_per_day)
+     Psed_poc = _DIAG_VAR_(data%id_dep_poc) / secs_per_day   ! per m2 of bed (zone mean in zone mode)
    ENDIF
    IF (data%use_Psed_link_pon) THEN
      !-- linked variable requires populating
      Psed_pon = data%w_pom * max(zero_,pon)
    ELSE
-     Psed_pon = _DIAG_VAR_(data%id_Psed_pon) * (dz / secs_per_day)
+     Psed_pon = _DIAG_VAR_(data%id_dep_pon) / secs_per_day
    ENDIF
    IF (data%use_Psed_link_pop) THEN
      !-- linked variable requires populating
      Psed_pop = data%w_pom * max(zero_,pop)
    ELSE
      !-- diagnostic was set in mobility
-     Psed_pop = _DIAG_VAR_(data%id_Psed_pop) * (dz / secs_per_day)
+     Psed_pop = _DIAG_VAR_(data%id_dep_pop) / secs_per_day
    ENDIF
 
    ! Store the net sediment fluxes across the SWI as diag variables (mmol/m2/day)
@@ -1379,6 +1388,13 @@ SUBROUTINE aed_mobility_organic_matter(data,column,layer_idx,mobility)
    _DIAG_VAR_(data%id_Psed_pop) = (vvel/dz)*_STATE_VAR_(data%id_pop)*secs_per_day
    IF(data%simRPools) _DIAG_VAR_(data%id_Psed_cpom) = &
                                (vvel_cpom/dz)*_STATE_VAR_(data%id_cpom)*secs_per_day
+
+   ! deposition per m2 of bed (mmol/m2/d, negative = downward): sinking only
+   _DIAG_VAR_(data%id_dep_poc) = MIN(vvel, zero_)*_STATE_VAR_(data%id_poc)*secs_per_day
+   _DIAG_VAR_(data%id_dep_pon) = MIN(vvel, zero_)*_STATE_VAR_(data%id_pon)*secs_per_day
+   _DIAG_VAR_(data%id_dep_pop) = MIN(vvel, zero_)*_STATE_VAR_(data%id_pop)*secs_per_day
+   IF(data%simRPools) _DIAG_VAR_(data%id_dep_cpom) = &
+                               MIN(vvel_cpom, zero_)*_STATE_VAR_(data%id_cpom)*secs_per_day
 END SUBROUTINE aed_mobility_organic_matter
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 
