@@ -243,7 +243,7 @@ SUBROUTINE aed_define_oxygen(data, namlst)
                      'sat', '%', 'dissolved oxygen saturation')
 
      data%id_sed_oxy = aed_define_sheet_diag_variable(             &
-                     'oxy_dsf', 'mmol O2/m2/d', 'O2 exchange across sed/water interface', surf=.TRUE.)
+                     'oxy_dsf', 'mmol O2/m2/d', 'O2 exchange across sed/water interface')
 
      data%id_atm_oxy_exch = aed_define_sheet_diag_variable(        &
                      'oxy_atm', 'mmol O2/m2/d', 'O2 exchange across atm/water interface', surf=.TRUE.)
