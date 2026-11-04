@@ -755,13 +755,13 @@ SUBROUTINE aed_define_phytoplankton(data, namlst)
       data%id_TIN = aed_define_diag_variable('in'     ,'mmol N/m3', 'total phytoplankton nitrogen')
       data%id_TIP = aed_define_diag_variable('ip'     ,'mmol P/m3', 'total phytoplankton phosphorus')
 
-      data%id_GPP = aed_define_diag_variable('gpp'    ,'mmol C/m3/d',  'gross primary production')
-      data%id_NCP = aed_define_diag_variable('ncp'    ,'mmol C/m3/d',  'net community production')
-      data%id_NUP1= aed_define_diag_variable('upt_no3','mmol N/m3/d','nitrogen (NO3) uptake')
-      data%id_NUP2= aed_define_diag_variable('upt_nh4','mmol N/m3/d','nitrogen (NH4) uptake')
+      data%id_GPP = aed_define_diag_variable('gpp'    ,'mmol C/m3/d',  'gross primary production', zsum=.TRUE.)
+      data%id_NCP = aed_define_diag_variable('ncp'    ,'mmol C/m3/d',  'net community production', zsum=.TRUE.)
+      data%id_NUP1= aed_define_diag_variable('upt_no3','mmol N/m3/d','nitrogen (NO3) uptake', zsum=.TRUE.)
+      data%id_NUP2= aed_define_diag_variable('upt_nh4','mmol N/m3/d','nitrogen (NH4) uptake', zsum=.TRUE.)
       data%id_NUP4= aed_define_diag_variable('upt_n2' ,'mmol N/m3/d','nitrogen (N2) uptake')
-      data%id_PUP = aed_define_diag_variable('upt_po4','mmol P/m3/d','phosphate uptake')
-      data%id_CUP = aed_define_diag_variable('upt_dic','mmol C/m3/d','carbon uptake')
+      data%id_PUP = aed_define_diag_variable('upt_po4','mmol P/m3/d','phosphate uptake', zsum=.TRUE.)
+      data%id_CUP = aed_define_diag_variable('upt_dic','mmol C/m3/d','carbon uptake', zsum=.TRUE.)
 
       !-- Create diagnostic variable for bulk community sedimentation
       data%id_Psed_phy = aed_define_diag_variable('set','mmol C/m3/d','phytoplankton sedimentation')
@@ -780,7 +780,7 @@ SUBROUTINE aed_define_phytoplankton(data, namlst)
 
    !-- Register benthic phytoplankton / mpb diagnostic variables
    IF(do_mpb>0) THEN
-     data%id_par_bed = aed_define_diag_variable('mpb_par','W/m2','PAR at the bottom of the layer (light on the bed)')
+     data%id_par_bed = aed_locate_global('par_bed')
      IF ( do_mpb == 2 .OR. diag_level >= 2 ) THEN
             data%id_d_MPB = aed_define_sheet_diag_variable('mpb_ben','mmol C/m2'  ,'microphytobenthos density')
        ENDIF
@@ -867,10 +867,6 @@ SUBROUTINE aed_calculate_phytoplankton(data,column,layer_idx)
    salinity = _STATE_VAR_(data%id_sal)  ! local salinity
    par = _STATE_VAR_(data%id_par)       ! local photosynth. active radiation
    Io = _STATE_VAR_S_(data%id_I_0)      ! surface short wave radiation
-
-   !-- light on this layer's bed strip, for MPB (zone mode averages it over the bed)
-   IF (data%id_par_bed > 0) &
-      _DIAG_VAR_(data%id_par_bed) = par * EXP( -_STATE_VAR_(data%id_extc) * _STATE_VAR_(data%id_dz) )
 
    ! Retrieve current (local) state variable values.
    pup = 0.
@@ -1471,7 +1467,7 @@ SUBROUTINE aed_calculate_benthic_phytoplankton(data,column,layer_idx)
      IF ( data%n_zones > 0 ) THEN
        IF( in_zone_set(matz,data%active_zones) ) THEN
          ! light on the bed: per-layer bottom PAR (zone mean over the bed in zone mode)
-         fI = photosynthesis_irradiance(10,data%I_Kmpb,data%I_Kmpb,_DIAG_VAR_(data%id_par_bed),extc,Io,zero_)
+         fI = photosynthesis_irradiance(10,data%I_Kmpb,data%I_Kmpb,_STATE_VAR_(data%id_par_bed),extc,Io,zero_)
          mpb_prod = data%R_mpbg*fI*(data%theta_mpb_growth**(temp-20.))*(1.-(MIN(mpb,data%mpb_max)/data%mpb_max))
          mpb_resp = (data%R_mpbr*(data%theta_mpb_resp**(temp-20.)))
          mpb_burial = data%R_mpbb*mpb

@@ -133,6 +133,8 @@ MODULE aed_core
       !# layer height (e.g. OXY_oxy_dsfv). With sediment zones the host rebuilds
       !# it from the zone fluxes with its own bed/volume geometry (K88).
       LOGICAL           :: bflux = .FALSE.
+      !# zsum: a layer diagnostic to which a sediment routine adds a flux per m2 / layer height
+      LOGICAL           :: zsum = .FALSE.
       INTEGER           :: particle_link
       INTEGER           :: index
       LOGICAL           :: rezero
@@ -698,6 +700,7 @@ FUNCTION aed_create_variable(name, longname, units, place) RESULT(ret)
       all_vars(ret)%zavg = .false.
       all_vars(ret)%zavg_req = .false.
       all_vars(ret)%bflux = .false.
+      all_vars(ret)%zsum = .false.
       all_vars(ret)%top = .false.
       all_vars(ret)%bot = .false.
       all_vars(ret)%particle_link = 0
@@ -772,12 +775,13 @@ END FUNCTION aed_define_sheet_variable
 
 
 !###############################################################################
-FUNCTION aed_define_diag_variable(name, units, longname, zavg, rezero, bflux, output) RESULT(ret)
+FUNCTION aed_define_diag_variable(name, units, longname, zavg, rezero, bflux, output, zsum) RESULT(ret)
 !-------------------------------------------------------------------------------
 !ARGUMENTS
    CHARACTER(*),INTENT(in) :: name, longname, units
    LOGICAL,INTENT(in),OPTIONAL :: zavg
    LOGICAL,INTENT(in),OPTIONAL :: bflux  !# benthic flux / layer height (see aed_variable_t)
+   LOGICAL,INTENT(in),OPTIONAL :: zsum   !# sediment routine adds flux / layer height (see aed_variable_t)
    LOGICAL,INTENT(in),OPTIONAL :: rezero !By default, diagnostics get zeroed each timestep,
    										 !use this flag to not rezero
    LOGICAL,INTENT(in),OPTIONAL :: output !Default .TRUE.; .FALSE. marks a diagnostic
@@ -813,6 +817,8 @@ FUNCTION aed_define_diag_variable(name, units, longname, zavg, rezero, bflux, ou
 
    all_vars(ret)%bflux = .FALSE.
    IF ( PRESENT(bflux) ) all_vars(ret)%bflux = bflux
+   all_vars(ret)%zsum = .FALSE.
+   IF ( PRESENT(zsum) ) all_vars(ret)%zsum = zsum
    IF ( PRESENT(output) ) all_vars(ret)%output = output
 END FUNCTION aed_define_diag_variable
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
