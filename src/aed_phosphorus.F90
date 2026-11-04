@@ -292,7 +292,7 @@ SUBROUTINE aed_define_phosphorus(data, namlst)
                                             'PO4 exchange across sed/water interface')
       IF( simWetDeposition .OR. simDryDeposition ) THEN
        data%id_atm_dep = aed_define_sheet_diag_variable('dip_atm','mmol P/m2/d', &
-                                            'DIP atmospheric deposition flux')
+                                            'DIP atmospheric deposition flux', surf=.TRUE.)
       ENDIF
    ENDIF
 
