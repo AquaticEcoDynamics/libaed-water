@@ -60,7 +60,7 @@ MODULE aed_methane
       INTEGER  :: id_wind, id_vel, id_depth, id_depth_c, id_dens, id_zone
       INTEGER  :: id_par, id_extc, id_dz, id_tau, id_air_pres, id_layer_ht, id_area, id_u_star, id_Q_net
       INTEGER  :: id_ch4ox
-      INTEGER  :: id_sed_ch4, id_sed_ch4_ebb, id_sed_ch4_ebb_3d
+      INTEGER  :: id_sed_ch4, id_sed_ch4_ebb, id_sed_ch4_bub_src
       INTEGER  :: id_atm_ch4, id_atm_ch4_ebb, id_ch4_ebb_df, id_kCH4
       INTEGER  :: id_ch4_s, id_poc_s, id_ch4s_prod, id_ch4s_oxid, id_ch4s_diff, id_ch4s_ebb, id_ch4_crit
       INTEGER  :: id_poc_swi, id_phy_swi, id_ch4_oxid_target, id_gpp, id_ch4_oxic_prod, id_ch4_pw
@@ -392,16 +392,16 @@ SUBROUTINE aed_define_methane(data, namlst)
 
    !# Register diagnostic variables
    !
-   ! id_sed_ch4_ebb_3d ('ch4_ebb_dsfv') is the one exception that must always
+   ! id_sed_ch4_bub_src ('ch4_bub_src') is the one exception that must always
    ! be registered: aed_methane_bubbles.F90 unconditionally locates
-   ! 'CH4_ch4_ebb_dsfv' with no knowledge of (or gate on) this module's
+   ! 'CH4_ch4_bub_src' with no knowledge of (or gate on) this module's
    ! diag_level, so gating it here breaks the bubbler ("Undefined variable
-   ! CH4_ch4_ebb_dsfv") whenever diag_level==0. Every other diagnostic below
+   ! CH4_ch4_bub_src") whenever diag_level==0. Every other diagnostic below
    ! is write-only output — its value is never read back, in this module or
    ! any other — so it is genuinely optional and not required to run the
    ! model; it stays gated by diag_level>0 at both registration and use.
-   data%id_sed_ch4_ebb_3d = aed_define_diag_variable('ch4_ebb_dsfv','mmol C/m2/s', & !used for bubble dissolution
-                        'CH4 ebullition release rate', zavg=.TRUE., rezero=.FALSE.)
+   data%id_sed_ch4_bub_src = aed_define_diag_variable('ch4_bub_src','mmol C/m2/s', & !class B*, inter-module input to aed_methane_bubbles bubble dissolution
+                        'CH4 ebullition release rate (bubble-model input)', zavg=.TRUE., rezero=.FALSE.)
 
    IF (diag_level>0) THEN
        data%id_ch4ox   = aed_define_diag_variable('ch4ox','mmol C/m3/d', 'methane oxidation rate')
@@ -409,7 +409,7 @@ SUBROUTINE aed_define_methane(data, namlst)
                             'CH4 exchange across sed/water interface')
        data%id_atm_ch4 = aed_define_sheet_diag_variable('ch4_atm',        &
                             'mmol C/m2/d', 'CH4 exchange across atm/water interface', surf=.TRUE.)
-       !data%id_sed_ch4_ebb_3d = aed_define_diag_variable('ch4_ebb_dsfv','mmol C/m2/s', & !used for bubble dissolution
+       !data%id_sed_ch4_bub_src = aed_define_diag_variable('ch4_bub_src','mmol C/m2/s', & !used for bubble dissolution
        !                     'CH4 ebullition release rate', zavg=.TRUE., rezero=.FALSE.)
        data%id_kCH4 = aed_define_sheet_diag_variable('kCH4',        &
                             'm/s', 'Piston velocity', surf=.TRUE.)
@@ -690,7 +690,11 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
    dz   = _STATE_VAR_(data%id_dz)   ! local layer thickness
    depth= _STATE_VAR_(data%id_depth)! local layer depth
    extc = _STATE_VAR_(data%id_extc) ! local extinction
-   oxy = _STATE_VAR_(data%id_oxy) ! local oxygen
+   IF (data%use_oxy) THEN
+      oxy = _STATE_VAR_(data%id_oxy) ! local oxygen
+   ELSE
+      oxy = zero_                   ! no oxygen module -> anoxic
+   ENDIF
     ! Retrieve current (local) state variable values.
    layer_ht = _STATE_VAR_(data%id_layer_ht)
    depth_c = _STATE_VAR_S_(data%id_depth_c)
@@ -769,8 +773,13 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
          IF (diag_level>0) _DIAG_VAR_S_(data%id_ch4_crit) = ch4_cr * 1000! mol to mmol
 
          !ch4 production
-         oxy = _STATE_VAR_(data%id_oxy)
-         oxy_sed = data%oxy_sed_p * _STATE_VAR_(data%id_oxy) ! sediment oxy ~ X% of bottom layer oxy
+         IF (data%use_oxy) THEN
+            oxy     = _STATE_VAR_(data%id_oxy)
+            oxy_sed = data%oxy_sed_p * oxy ! sediment oxy ~ X% of bottom layer oxy
+         ELSE
+            oxy     = zero_   ! no oxygen module linked -> anoxic water and sediment
+            oxy_sed = zero_
+         ENDIF
          gamma = min(data%Kpocox_sed/(data%Kpocox_sed+oxy_sed), data%gamma_max)
          ch4_prod = min(gamma * (data%theta_CH4prod**(temp-20.0)), 0.9) * poc_resp
          IF (diag_level>0) _DIAG_VAR_S_(data%id_ch4s_prod) = ch4_prod * secs_per_day
@@ -837,31 +846,33 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
    ENDIF
 
 
-     IF (data%use_oxy) THEN
-       ! Sediment flux dependent on oxygen and temperature
-       oxy = _STATE_VAR_(data%id_oxy)
-       IF (data%ebb_model < 2) THEN
-         ch4_flux = Fsed_ch4 * data%Ksed_ch4/(data%Ksed_ch4+oxy) * (data%theta_sed_ch4**(temp-20.0))
-       ELSE
-         ch4_flux = ch4_diff
-       ENDIF
-       IF( data%simCH4ebb ) THEN
-          IF( data%ebb_model == 1 ) THEN
-             ebb_flux = Fsed_ch4_ebb * (data%theta_sed_ch4**(temp-20.0))
-          ELSEIF (data%ebb_model == 2) THEN
-             ebb_flux = ch4_ebb
-          ENDIF
-       ENDIF
+     IF (data%ebb_model < 2) THEN
+        ! Prescribed sediment CH4 flux, modulated by overlying-water oxygen if linked.
+        IF (data%use_oxy) THEN
+           oxy      = _STATE_VAR_(data%id_oxy)
+           ch4_flux = Fsed_ch4 * data%Ksed_ch4/(data%Ksed_ch4+oxy) * (data%theta_sed_ch4**(temp-20.0))
+        ELSE
+           ! No oxygen link: deliver the prescribed flux unmodulated (anoxic case)
+           ch4_flux = Fsed_ch4 * (data%theta_sed_ch4**(temp-20.0))
+        ENDIF
+        IF (data%simCH4ebb .AND. data%ebb_model == 1) THEN
+           ebb_flux = Fsed_ch4_ebb * (data%theta_sed_ch4**(temp-20.0))
+        ENDIF
+     ELSE
+        ! ebb_model == 2: ch4_diff and ch4_ebb were computed above from the
+        ! sediment pool; delivery to water/bubble path does not require id_oxy.
+        ch4_flux = ch4_diff
+        IF (data%simCH4ebb) ebb_flux = ch4_ebb
+     ENDIF
 
        !IF( data%simCH4ebb ) THEN
         ! ebb_flux = Fsed_ch4_ebb * (data%theta_sed_ch4**(temp-20.0))
          ! Kinneret special lake level equations
          !ebb_flux = ebb_flux * data%ch4_bub_cLL * exp(data%ch4_bub_kLL*(data%ch4_bub_aLL-depth))
-      ENDIF
 
 
    ! Note the bubble flux, as the water sees it  (mmol/m2/s) for the dissolution model
-   _DIAG_VAR_(data%id_sed_ch4_ebb_3d) = ebb_flux
+   _DIAG_VAR_(data%id_sed_ch4_bub_src) = ebb_flux
    
 
    ! Re-distribute bubbles to the water or atmosphere, or dissolve

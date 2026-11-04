@@ -297,7 +297,7 @@ SUBROUTINE aed_define_bubbles(data, namlst)
    data%id_pco2 = aed_locate_variable('CAR_pCO2') ! KK change this to pCO2
    data%id_ph = aed_locate_variable('CAR_pH')
 
-   data%id_btmb_ch4_3d = aed_locate_variable('CH4_ch4_ebb_dsfv')   ! mmol /m2 /s
+   data%id_btmb_ch4_3d = aed_locate_variable('CH4_ch4_bub_src')   ! mmol /m2 /s
    data%id_ch4_diss_target = aed_locate_variable(ch4_diss_target_variable)
 
 
