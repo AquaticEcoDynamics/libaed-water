@@ -51,6 +51,8 @@ MODULE aed_methane
 !
    PUBLIC aed_methane_data_t
 
+   AED_REAL, PARAMETER :: two_pi_m = 6.2831853071795864
+
    TYPE,extends(aed_model_data_t) :: aed_methane_data_t
 !
       !# Variable identifiers
@@ -66,6 +68,7 @@ MODULE aed_methane
       INTEGER  :: id_poc_swi, id_phy_swi, id_ch4_oxid_target, id_gpp, id_ch4_oxic_prod, id_ch4_pw
       INTEGER  :: id_tstep
       INTEGER  :: id_ch4_bub_s, id_ztemp, id_zoxy, id_poc_resp, id_poc_set, id_phy_set
+      INTEGER  :: id_fsed_poc
       
 
       !# Model parameters
@@ -80,16 +83,22 @@ MODULE aed_methane
       AED_REAL :: Kpocox_sed
       AED_REAL :: ch4_s_diff_coef, z_dbl, Phi, sed_z, Ksed_beta, oxy_sed_p, gamma_max, fredox
       AED_REAL :: alpha, LA, Kch4ox_diff
+      AED_REAL :: Kch4ox_light, ch4ox_light_min
       AED_REAL :: z_ox, tau_oxic     ! Option 3: physical cap on sediment CH4 oxidation
       AED_REAL :: poc_swi_rate, phy_swi_rate
       AED_REAL :: k_ebb
+      LOGICAL  :: ebb_store                          ! pressure-dependent sediment gas store
+      AED_REAL :: phi_gas_max, x_ch4_gas, k_vent
+      INTEGER  :: id_bub_cap, id_bub_form, id_bub_vent
+      INTEGER  :: poc_set_model
+      AED_REAL :: poc_set_mean, poc_set_amplitude, poc_set_peak_doy
+      INTEGER  :: id_yearday
 
 
       !# Model options
-      LOGICAL  :: use_oxy, use_sed_model_ch4, use_sed_model_ebb
+      LOGICAL  :: use_oxy, use_sed_model_ch4, use_sed_model_ebb, use_fsed_poc
       LOGICAL  :: simCH4, simCH4ebb, simoxicCH4
-      LOGICAL  :: use_poc_swi, use_phy_swi
-      INTEGER  :: ebb_model, MOx_model
+      INTEGER  :: ebb_model, MOx_model, ch4ox_light_model
       INTEGER  :: ch4_piston_model, ch4_schmidt_model
 
      CONTAINS
@@ -142,6 +151,9 @@ SUBROUTINE aed_define_methane(data, namlst)
    AED_REAL          :: vTch4ox          = 1.05
    AED_REAL          :: beta_ch4         = 1.2
    AED_REAL          :: alpha_oxy        = 10.0
+   INTEGER           :: ch4ox_light_model = 0
+   AED_REAL          :: Kch4ox_light      = 30.0
+   AED_REAL          :: ch4ox_light_min   = 0.15
    CHARACTER(len=64) :: methane_reactant_variable=''
    CHARACTER(len=64)  :: ch4_oxid_target_variable=''
 
@@ -189,8 +201,17 @@ SUBROUTINE aed_define_methane(data, namlst)
    AED_REAL          :: phy_swi_rate     = 0.0
    CHARACTER(len=64) :: poc_settling_variable=''
    CHARACTER(len=64)  :: phy_settling_variable=''
-   LOGICAL           :: simoxicCH4
+   CHARACTER(len=64)  :: Fsed_poc_variable=''
+   LOGICAL           :: simoxicCH4       = .false.
    AED_REAL          :: k_ebb            = log(2.0)/1800.0
+   LOGICAL           :: ebb_store        = .false.          ! route excess porewater CH4 via gas store
+   AED_REAL          :: phi_gas_max      = 0.05             ! max gas volume fraction of sed_z (-)
+   AED_REAL          :: x_ch4_gas        = 0.8              ! CH4 mole fraction of stored gas (-)
+   AED_REAL          :: k_vent           = log(2.0)/3600.0  ! venting rate of gas above capacity (/s)
+   INTEGER           :: poc_set_model      = 0
+   AED_REAL          :: poc_set_mean       = 10.0
+   AED_REAL          :: poc_set_amplitude  = 10.0
+   AED_REAL          :: poc_set_peak_doy   = 220.0
 
 ! %% From Module Globals
 !  INTEGER  :: diag_level = 10                ! 0 = no diagnostic outputs
@@ -204,6 +225,7 @@ SUBROUTINE aed_define_methane(data, namlst)
    NAMELIST /aed_methane/ch4_initial,                                                &
                          Rch4ox,Kch4ox,vTch4ox,Kch4ox_ch4,                           &
                          beta_ch4, alpha_oxy,                                        &
+                         ch4ox_light_model, Kch4ox_light, ch4ox_light_min,           &
                          methane_reactant_variable, simCH4,                          &
                          Fsed_ch4,Ksed_ch4,theta_sed_ch4,Fsed_ch4_variable,          &
                          atm_ch4, ch4_oxid_target_variable,                          &
@@ -218,10 +240,13 @@ SUBROUTINE aed_define_methane(data, namlst)
                          Kpocox_sed, gamma_max, oxy_sed_p, theta_CH4prod,            &
                          ch4_s_diff_coef, z_dbl, Phi, sed_z,                         & 
                          LA, alpha, Ksed_beta,fredox,                                &
-                         ch4_oxic_prod, Kch4ox_diff,                                 &
+                         ch4_oxic_prod, Kch4ox_diff, simoxicCH4,                     &
                          z_ox, tau_oxic,                                             &
-                         poc_settling_variable, phy_settling_variable,               &
+                         poc_settling_variable, phy_settling_variable, Fsed_poc_variable, &
                          poc_swi_rate, phy_swi_rate, k_ebb,                          &
+                         ebb_store, phi_gas_max, x_ch4_gas, k_vent,                  &
+                         poc_set_model, poc_set_mean,                                &
+                         poc_set_amplitude, poc_set_peak_doy,                        &
                          diag_level
 
 
@@ -233,7 +258,6 @@ SUBROUTINE aed_define_methane(data, namlst)
    !# Set defaults
    data%simCH4        = .true.
    data%simCH4ebb     = .false.
-   data%simoxicCH4    = .false.
 
    !# Read the namelist
    read(namlst,nml=aed_methane,iostat=status)
@@ -248,11 +272,7 @@ SUBROUTINE aed_define_methane(data, namlst)
       data%simCH4ebb = .false.
    ENDIF
 
-   IF ( ch4_oxic_prod > 0.0 ) THEN
-      data%simoxicCH4 = .true.
-   ELSE
-      data%simoxicCH4 = .false.
-   ENDIF
+   data%simoxicCH4 = simoxicCH4
 
 
    !# Store parameter values in modules own derived type
@@ -305,9 +325,20 @@ SUBROUTINE aed_define_methane(data, namlst)
    data%tau_oxic         = tau_oxic  ! Option 3: oxic cap turnover time (s)
    data%beta_ch4         = beta_ch4
    data%alpha_oxy        = alpha_oxy
+   data%ch4ox_light_model = ch4ox_light_model
+   data%Kch4ox_light     = Kch4ox_light
+   data%ch4ox_light_min  = ch4ox_light_min
    data%poc_swi_rate     = poc_swi_rate/secs_per_day
    data%phy_swi_rate     = phy_swi_rate/secs_per_day
    data%k_ebb            = k_ebb
+   data%ebb_store        = ebb_store
+   data%phi_gas_max      = phi_gas_max
+   data%x_ch4_gas        = x_ch4_gas
+   data%k_vent           = k_vent
+   data%poc_set_model     = poc_set_model
+   data%poc_set_mean      = poc_set_mean / secs_per_day
+   data%poc_set_amplitude = poc_set_amplitude / secs_per_day
+   data%poc_set_peak_doy  = poc_set_peak_doy
 
    !# Register state variables
       data%id_ch4 = aed_define_variable('ch4','mmol C/m3','methane',    &
@@ -341,41 +372,13 @@ SUBROUTINE aed_define_methane(data, namlst)
    IF (data%use_sed_model_ebb) &
          data%id_Fsed_ch4_ebb = aed_locate_sheet_variable(Fsed_ebb_variable)
 
-   IF (data%simCH4ebb) THEN
-      IF (data%ebb_model == 2) THEN
-         data%id_tstep = aed_locate_sheet_global('timestep')   ! exact ebullition over dt
-         data%use_poc_swi = poc_settling_variable .NE. ''
-         IF (data%use_poc_swi) THEN
-            data%id_poc_swi = aed_locate_variable(poc_settling_variable)
-            !# the link is added to the sediment as deposition per m2 of bed: refuse a
-            !# per-m3 settling rate (e.g. OGM_poc_set), which gave 1/dz too much
-            IF ( aed_get_var(data%id_poc_swi, tvar) ) THEN
-               IF ( INDEX(tvar%units, 'm2') == 0 ) THEN
-                  print *,'ERROR: aed_methane: poc_settling_variable = ', TRIM(poc_settling_variable)
-                  print *,'       has units ', TRIM(tvar%units), '; it must be a deposition per m2 of bed'
-                  print *,'       (e.g. OGM_poc_dep, mmol C/m2/d)'
-                  ERROR STOP 1
-               ENDIF
-            ENDIF
-         ELSE
-            data%use_poc_swi = .FALSE.
-         ENDIF
-         data%use_phy_swi = phy_settling_variable .NE. ''
-         IF (data%use_phy_swi) THEN
-            data%id_phy_swi = aed_locate_sheet_variable(phy_settling_variable)
-            IF ( aed_get_var(data%id_phy_swi, tvar) ) THEN
-               IF ( INDEX(tvar%units, 'm2') == 0 ) THEN
-                  print *,'ERROR: aed_methane: phy_settling_variable = ', TRIM(phy_settling_variable)
-                  print *,'       has units ', TRIM(tvar%units), '; it must be a deposition per m2 of bed'
-                  print *,'       (e.g. PHY_phy_swi_c, mmol C/m2/d)'
-                  ERROR STOP 1
-               ENDIF
-            ENDIF
-         ELSE
-            data%use_phy_swi = .FALSE.
-         ENDIF
-      ENDIF
+   IF (data%simCH4ebb .AND. data%ebb_model == 2 .AND. data%poc_set_model == 0) THEN
+      data%id_poc_swi = aed_locate_variable(poc_settling_variable)
+      data%id_phy_swi = aed_locate_sheet_variable(phy_settling_variable)
    ENDIF
+
+   data%use_fsed_poc = Fsed_poc_variable .NE. ''
+   IF (data%use_fsed_poc) data%id_fsed_poc = aed_locate_sheet_variable(Fsed_poc_variable)
    
 
    data%id_ch4_oxid_target = aed_locate_variable(ch4_oxid_target_variable)
@@ -391,15 +394,6 @@ SUBROUTINE aed_define_methane(data, namlst)
    ENDIF
 
    !# Register diagnostic variables
-   !
-   ! id_sed_ch4_bub_src ('ch4_bub_src') is the one exception that must always
-   ! be registered: aed_methane_bubbles.F90 unconditionally locates
-   ! 'CH4_ch4_bub_src' with no knowledge of (or gate on) this module's
-   ! diag_level, so gating it here breaks the bubbler ("Undefined variable
-   ! CH4_ch4_bub_src") whenever diag_level==0. Every other diagnostic below
-   ! is write-only output — its value is never read back, in this module or
-   ! any other — so it is genuinely optional and not required to run the
-   ! model; it stays gated by diag_level>0 at both registration and use.
    data%id_sed_ch4_bub_src = aed_define_diag_variable('ch4_bub_src','mmol C/m2/s', & !class B*, inter-module input to aed_methane_bubbles bubble dissolution
                         'CH4 ebullition release rate (bubble-model input)', zavg=.TRUE., rezero=.FALSE.)
 
@@ -437,6 +431,14 @@ SUBROUTINE aed_define_methane(data, namlst)
             data%id_ch4_pw = aed_define_sheet_diag_variable('ch4_pw', 'mmol/m3', 'methane porewater concentration')
             data%id_ztemp = aed_define_sheet_diag_variable('ztemp', 'degrees', 'zone temperature')
             data%id_zoxy = aed_define_sheet_diag_variable('zoxy', 'mmol O2/m3', 'zone bottom-water oxygen')
+            IF ( data%ebb_store ) THEN
+               data%id_bub_cap  = aed_define_sheet_diag_variable('bub_cap', 'mmol C/m2', &
+                                                  'sediment gas store capacity (pressure-dependent)')
+               data%id_bub_form = aed_define_sheet_diag_variable('bub_form', 'mmol C/m2/day', &
+                                                  'bubble formation into sediment gas store')
+               data%id_bub_vent = aed_define_sheet_diag_variable('bub_vent', 'mmol C/m2/day', &
+                                                  'venting from sediment gas store')
+            ENDIF
         ENDIF
       ENDIF
       IF ( data%simoxicCH4 ) THEN
@@ -461,6 +463,8 @@ SUBROUTINE aed_define_methane(data, namlst)
    data%id_dens = aed_locate_global('density')
    data%id_air_pres = aed_locate_sheet_global('air_pres')
    data%id_area = aed_locate_global('layer_area')
+   data%id_tstep = aed_locate_sheet_global('timestep')
+   data%id_yearday = aed_locate_sheet_global('yearday')
 
 END SUBROUTINE aed_define_methane
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -477,14 +481,12 @@ SUBROUTINE aed_calculate_methane(data,column,layer_idx)
    INTEGER,INTENT(in) :: layer_idx
 !
 !LOCALS
-   AED_REAL :: ch4,oxy,temp, dic, gpp
+   AED_REAL :: ch4,oxy,temp, gpp, par, f_light
    AED_REAL :: ch4oxidation, prodch4oxic, fch4ox, Tabs
 !
 !-------------------------------------------------------------------------------
 !BEGIN
    ch4oxidation = 0.
-      ! DIC to be linked to methane oxidation
-      dic = _STATE_VAR_(data%id_ch4_oxid_target)
       ! Retrieve current (local) state variable values.
       ch4 = _STATE_VAR_(data%id_ch4)    ! CH4
       temp = _STATE_VAR_(data%id_temp)  ! local temperature
@@ -507,11 +509,18 @@ SUBROUTINE aed_calculate_methane(data,column,layer_idx)
       ELSEIF (data%MOx_model == 3) THEN
          ch4oxidation = aed_methane_fch4ox_NL(data%use_oxy,ch4,oxy,temp,data%Rch4ox,data%vTch4ox,data%beta_ch4,data%alpha_oxy)
       ENDIF
-      
+
+      IF (data%ch4ox_light_model == 1) THEN
+         par = _STATE_VAR_(data%id_par)
+         f_light = data%ch4ox_light_min + (1.0 - data%ch4ox_light_min) * exp(-par / data%Kch4ox_light)
+         ch4oxidation = ch4oxidation * f_light
+      ENDIF
+
       _FLUX_VAR_(data%id_ch4) = _FLUX_VAR_(data%id_ch4) - ch4oxidation !mmol/m3/s
       !# If a linked oxygen pool is present, take oxidation from it assume 1:1 stoichometry
       _FLUX_VAR_(data%id_oxy) = _FLUX_VAR_(data%id_oxy) - 2.0 * ch4oxidation  ! *(32./12.) not mass
-      _FLUX_VAR_(data%id_ch4_oxid_target) = _FLUX_VAR_(data%id_ch4_oxid_target) + ch4oxidation
+      IF (data%id_ch4_oxid_target > 0) &
+         _FLUX_VAR_(data%id_ch4_oxid_target) = _FLUX_VAR_(data%id_ch4_oxid_target) + ch4oxidation
 
       !# Export diagnostic variables
       IF (diag_level>0) _DIAG_VAR_(data%id_ch4ox) =  ch4oxidation*secs_per_day
@@ -668,11 +677,10 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
    AED_REAL :: ch4_flux, Fsed_ch4, ebb_flux, Fsed_ch4_ebb, ch4_bub_disf = 0.
    AED_REAL :: poc_resp, ch4_prod, gamma, ch4_diff, ch4_ox_sed, ptot
    AED_REAL :: ch4_ebb, ch4_cr, k_HL, ch4_pw, oxy_sed, layer_ht, depth_hydro_p
-   AED_REAL :: poc_swi, phy_swi, poc_set, poc_burial, mu, mu_temp, beta, layer_area
+   AED_REAL :: poc_swi, phy_swi, poc_set, poc_burial, mu, mu_temp, beta, layer_area, poc_base
    AED_REAL :: poc_resp_potential, pN2, ptotal
-   !AED_REAL, PARAMETER :: maxMPBProdn = 40.     ! mmolC/m2/day                     !
-   !AED_REAL, PARAMETER :: IkMPB       = 180.0   ! Light sensitivity of MPB  !
    AED_REAL :: ch4_bub_s, excess_mass, excess, k_release, ch4_eff !new bubble storage variables
+   AED_REAL :: bub_cap, bub_form
    AED_REAL :: ox_SWI, ch4_diff_max
    AED_REAL :: ch4_diff_gross, f_ox, ch4_in_oxic_cap, ch4_ox_max  ! Option 3 cap variables
 !-------------------------------------------------------------------------------
@@ -724,18 +732,26 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
    IF( data%simCH4ebb ) THEN
      IF( data%ebb_model == 2 ) THEN
       ! POC Settling
-         IF (data%use_poc_swi) THEN
-            poc_swi = _DIAG_VAR_(data%id_poc_swi)/secs_per_day
-         ELSE
-            poc_swi = data%poc_swi_rate  ! ← Use the parameter rate
-         ENDIF
-   
-         IF (data%use_phy_swi) THEN
-            phy_swi = _DIAG_VAR_S_(data%id_phy_swi)/secs_per_day
-         ELSE
-            phy_swi = data%phy_swi_rate  ! ← Use the parameter rate
-         ENDIF
-         
+         SELECT CASE (data%poc_set_model)
+            CASE (0)
+               poc_swi = _DIAG_VAR_(data%id_poc_swi)   / secs_per_day
+               phy_swi = _DIAG_VAR_S_(data%id_phy_swi) / secs_per_day
+            CASE (1)
+               poc_swi = data%poc_swi_rate
+               phy_swi = data%phy_swi_rate
+            CASE (2)
+               yearday = _STATE_VAR_S_(data%id_yearday)
+               IF (data%use_fsed_poc) THEN
+                  poc_base = _DIAG_VAR_S_(data%id_fsed_poc) / secs_per_day
+               ELSE
+                  poc_base = data%poc_set_mean
+               ENDIF
+               poc_swi = poc_base + data%poc_set_amplitude *               &
+                         COS(two_pi_m * (yearday - data%poc_set_peak_doy) / 365.0)
+               poc_swi = -MAX(zero_, poc_swi)
+               phy_swi = zero_
+         END SELECT
+
          pocs = _STATE_VAR_S_(data%id_poc_s)
 
          poc_set = poc_swi + phy_swi
@@ -744,7 +760,6 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
             _DIAG_VAR_S_(data%id_phy_set) = phy_swi * secs_per_day
          ENDIF
          _FLUX_VAR_B_(data%id_poc_s) = _FLUX_VAR_B_(data%id_poc_s) - (phy_swi)
-                                              !5.8e-04 need actual settling model average 2.581018e-06
          _FLUX_VAR_B_(data%id_poc_s) = _FLUX_VAR_B_(data%id_poc_s) - (poc_swi)
 
          !POC respiration
@@ -802,10 +817,29 @@ SUBROUTINE aed_calculate_benthic_methane(data,column,layer_idx)
          !k_HL = log(2.0) / 1800 ! ebullition half life per second !k_HL = 0.000001
          ! excess in porewater (incl. Phi), released exactly over dt (no overshoot)
          excess  = MAX(0.0, (ch4_pw - 1000*ch4_cr) * data%Phi * data%sed_z)   ! mmol/m2
-         ch4_ebb = excess * (1.0 - EXP(-data%k_ebb*_STATE_VAR_S_(data%id_tstep))) &
-                          / MAX(_STATE_VAR_S_(data%id_tstep), 1.0)              ! mmol/m2/s
-         IF (diag_level>0) _DIAG_VAR_S_(data%id_ch4s_ebb) = ch4_ebb * secs_per_day
-         _FLUX_VAR_B_(data%id_ch4_s) = _FLUX_VAR_B_(data%id_ch4_s) - (ch4_ebb)
+         IF ( data%ebb_store ) THEN
+            bub_cap  = data%phi_gas_max * data%sed_z * data%x_ch4_gas &
+                     * ptotal / (8.3144621 * Tabs) * 1000.0            ! mmol C/m2
+            bub_form = excess * (1.0 - EXP(-data%k_ebb*_STATE_VAR_S_(data%id_tstep))) &
+                              / MAX(_STATE_VAR_S_(data%id_tstep), 1.0)   ! mmol/m2/s
+            ch4_ebb  = MAX(zero_, ch4_bub_s - bub_cap)                  &
+                     * (1.0 - EXP(-data%k_vent*_STATE_VAR_S_(data%id_tstep))) &
+                     / MAX(_STATE_VAR_S_(data%id_tstep), 1.0)            ! mmol/m2/s
+            _FLUX_VAR_B_(data%id_ch4_s)     = _FLUX_VAR_B_(data%id_ch4_s)     - bub_form
+            _FLUX_VAR_B_(data%id_ch4_bub_s) = _FLUX_VAR_B_(data%id_ch4_bub_s) + bub_form - ch4_ebb
+            IF (diag_level>0) THEN
+               _DIAG_VAR_S_(data%id_bub_cap)  = bub_cap
+               _DIAG_VAR_S_(data%id_bub_form) = bub_form * secs_per_day
+               _DIAG_VAR_S_(data%id_bub_vent) = ch4_ebb  * secs_per_day
+               _DIAG_VAR_S_(data%id_ch4s_ebb) = ch4_ebb  * secs_per_day
+            ENDIF
+         ELSE
+            ! original: excess released directly (no storage)
+            ch4_ebb = excess * (1.0 - EXP(-data%k_ebb*_STATE_VAR_S_(data%id_tstep))) &
+                             / MAX(_STATE_VAR_S_(data%id_tstep), 1.0)              ! mmol/m2/s
+            IF (diag_level>0) _DIAG_VAR_S_(data%id_ch4s_ebb) = ch4_ebb * secs_per_day
+            _FLUX_VAR_B_(data%id_ch4_s) = _FLUX_VAR_B_(data%id_ch4_s) - (ch4_ebb)
+         ENDIF
 
 
          !bubble formation

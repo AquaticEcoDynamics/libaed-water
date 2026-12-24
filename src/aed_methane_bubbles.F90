@@ -74,6 +74,7 @@ MODULE aed_methane_bubbles
       INTEGER :: id_oxy, id_ch4, id_pco2, id_n2, id_ph
       INTEGER :: id_Fsed_oxy, id_Fsed_dic, id_Ebb_flux_ch4
       INTEGER :: NGAS
+      LOGICAL :: simCO2
       INTEGER :: id_ch4_diss_target
       INTEGER :: id_btmb_ch4_3d
       INTEGER :: id_dGama, id_sed_load
@@ -213,8 +214,9 @@ SUBROUTINE aed_define_bubbles(data, namlst)
 
    CHARACTER(len=64)  :: ch4_diss_target_variable=''
    CHARACTER(len=64)  :: ch4_btmb_target_variable=''
+   LOGICAL            :: simCO2 = .true.
 
-   NAMELIST /aed_methane_bubbles/nradius,minR,maxR,ch4_diss_target_variable,ch4_btmb_target_variable,diag_level
+   NAMELIST /aed_methane_bubbles/nradius,minR,maxR,ch4_diss_target_variable,ch4_btmb_target_variable,simCO2,diag_level
 
 !-------------------------------------------------------------------------------
 !BEGIN
@@ -294,8 +296,11 @@ SUBROUTINE aed_define_bubbles(data, namlst)
    !# Register external state variable dependencies
    data%id_oxy = aed_locate_variable('OXY_oxy')
    data%id_ch4 = aed_locate_variable('CH4_ch4') ! KK: This can be retired
-   data%id_pco2 = aed_locate_variable('CAR_pCO2') ! KK change this to pCO2
-   data%id_ph = aed_locate_variable('CAR_pH')
+   data%simCO2 = simCO2
+   IF (data%simCO2) THEN
+      data%id_pco2 = aed_locate_variable('CAR_pCO2')
+      data%id_ph   = aed_locate_variable('CAR_pH')
+   ENDIF
 
    data%id_btmb_ch4_3d = aed_locate_variable('CH4_ch4_bub_src')   ! mmol /m2 /s
    data%id_ch4_diss_target = aed_locate_variable(ch4_diss_target_variable)
@@ -524,7 +529,11 @@ SUBROUTINE aed_calculate_column_bubbles(data,column,layer_map)
    do locIndx = bot, top, 1
       layer_idx = locIndx
       temp = MAX(_STATE_VAR_(data%id_temp) + 273.15, T0)
-      pH = _STATE_VAR_(data%id_ph)
+      IF (data%simCO2) THEN
+         pH = _STATE_VAR_(data%id_ph)
+      ELSE
+         pH = 7.0
+      ENDIF
       sumAz = _STATE_VAR_(data%id_area)
       da_sum = da_sum + sumAz
       m_Az(locIndx) = da_sum
@@ -629,7 +638,11 @@ SUBROUTINE aed_calculate_column_bubbles(data,column,layer_map)
                      gas_state_var = _STATE_VAR_(data%id_oxy)/1000.0
                      !print*, "oxy", gas_state_var
                   CASE ('Wco2')
-                     gas_state_var = (_STATE_VAR_(data%id_pco2)*101325.0)/(R*temp)  !converting pCO2 (atm) to mol/m3
+                     IF (data%simCO2) THEN
+                        gas_state_var = (_STATE_VAR_(data%id_pco2)*101325.0)/(R*temp)
+                     ELSE
+                        gas_state_var = (400.0e-6*101325.0)/(R*temp)
+                     ENDIF
                      !print*, "co2", gas_state_var
                   CASE ('Wn2')
                      Hn2 = 6.4e-6 * exp(1300.0*((1/temp)-(1/298.0)))    !mole/m3/Pa
